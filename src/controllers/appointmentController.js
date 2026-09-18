@@ -84,12 +84,13 @@ async function createAppointment(req, res, next) {
     }
 
     const pricingResult = await client.query(
-      `SELECT sp.price, s.name AS service_name
-       FROM service_pricing sp
-       JOIN services s ON s.id = sp.service_id
-       WHERE sp.id = $1 AND sp.service_id = $2 AND sp.is_active = true`,
-      [pricingId, serviceId]
-    );
+  `SELECT sp.price, s.name AS service_name
+   FROM service_pricing sp
+   JOIN sub_services ss ON ss.id = sp.sub_service_id
+   JOIN services s ON s.id = ss.service_id
+   WHERE sp.id = $1 AND s.id = $2 AND sp.is_active = true`,
+  [pricingId, serviceId]
+);
     if (pricingResult.rows.length === 0) {
       await client.query('ROLLBACK');
       return res.status(400).json({ success: false, message: 'Invalid service or pricing selection.' });
