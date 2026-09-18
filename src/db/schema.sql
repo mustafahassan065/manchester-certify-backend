@@ -156,3 +156,20 @@ CREATE INDEX IF NOT EXISTS idx_payments_invoice ON payments(invoice_id);
 INSERT INTO business_settings (id, working_days, start_time, end_time, slot_duration_minutes)
 VALUES (1, 'Mon,Tue,Wed,Thu,Fri,Sat', '08:00', '18:30', 30)
 ON CONFLICT (id) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS assessor_requests (
+  id SERIAL PRIMARY KEY,
+  full_name VARCHAR(150) NOT NULL,
+  email VARCHAR(150) NOT NULL,
+  phone VARCHAR(30) NOT NULL,
+  specialization VARCHAR(100),
+  experience_years INT,
+  qualifications TEXT,
+  message TEXT,
+  cv_file_path VARCHAR(500),
+  status VARCHAR(30) NOT NULL DEFAULT 'pending', -- 'pending' | 'approved' | 'rejected'
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_assessor_requests_status ON assessor_requests(status);

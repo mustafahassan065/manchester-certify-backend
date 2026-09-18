@@ -1,6 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const morgan = require('morgan');
+const path = require('path');
 require('dotenv').config();
 
 const authRoutes = require('./routes/authRoutes');
@@ -19,6 +20,7 @@ const calendarRoutes = require('./routes/calendarRoutes');
 const reportRoutes = require('./routes/reportRoutes');
 const settingsRoutes = require('./routes/settingsRoutes');
 const adminUserRoutes = require('./routes/adminUserRoutes');
+const assessorRequestRoutes = require('./routes/assessorRequestRoutes');
 const { notFound, errorHandler } = require('./middleware/errorHandler');
 
 const app = express();
@@ -30,6 +32,9 @@ app.use('/api/payments', paymentRoutes);
 
 app.use(express.json());
 
+// Serve uploaded CV files
+app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
+
 app.get('/api/health', (req, res) => {
   res.json({ success: true, status: 'ok', timestamp: new Date().toISOString() });
 });
@@ -38,6 +43,7 @@ app.get('/api/health', (req, res) => {
 app.use('/api/auth', authRoutes);
 app.use('/api/services', serviceRoutes);
 app.use('/api/appointments', appointmentRoutes);
+app.use('/api/assessor-requests', assessorRequestRoutes);
 
 // Admin routes (protected)
 app.use('/api/admin/dashboard', dashboardRoutes);
@@ -52,7 +58,7 @@ app.use('/api/admin/reports', reportRoutes);
 app.use('/api/admin/settings', settingsRoutes);
 app.use('/api/admin/users', adminUserRoutes);
 
-// Assessor portal (protected)
+// Assessor portal
 app.use('/api/assessor', assessorPortalRoutes);
 
 app.use(notFound);
