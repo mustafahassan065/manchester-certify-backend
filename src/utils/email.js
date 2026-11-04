@@ -101,4 +101,49 @@ async function sendAssessorCredentials({ to, name, email, password }) {
   }
 }
 
-module.exports = { sendBookingConfirmation, sendAssessorCredentials };
+async function sendJobOfferNotification({ to, name, serviceName, date, timeSlot, address, price }) {
+  if (!isEmailConfigured) {
+    console.log(`[EMAIL SKIPPED — SMTP not set up yet] Would notify ${to} of new job offer: ${serviceName} on ${date}`);
+    return;
+  }
+
+  const loginUrl = `${process.env.FRONTEND_URL}/assessor/login`;
+
+  const html = `
+    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+      <div style="background:#032046; padding:24px; text-align:center;">
+        <h1 style="color:#D69C4D; margin:0; font-size:20px;">MANCHESTER CERTIFY</h1>
+      </div>
+      <div style="padding:24px; color:#032046;">
+        <h2>New Job Available</h2>
+        <p>Hi ${name},</p>
+        <p>A new job has been offered to you. First to accept gets the job:</p>
+        <table style="width:100%; border-collapse:collapse; margin:16px 0;">
+          <tr><td style="padding:8px 0; color:#666;">Service</td><td style="padding:8px 0; font-weight:bold;">${serviceName}</td></tr>
+          <tr><td style="padding:8px 0; color:#666;">Date</td><td style="padding:8px 0; font-weight:bold;">${date}</td></tr>
+          <tr><td style="padding:8px 0; color:#666;">Time</td><td style="padding:8px 0; font-weight:bold;">${timeSlot}</td></tr>
+          <tr><td style="padding:8px 0; color:#666;">Property</td><td style="padding:8px 0; font-weight:bold;">${address}</td></tr>
+          <tr><td style="padding:8px 0; color:#666;">Fee</td><td style="padding:8px 0; font-weight:bold;">£${price}</td></tr>
+        </table>
+        <p>
+          <a href="${loginUrl}" style="display:inline-block; background:#D69C4D; color:#032046; padding:12px 24px; border-radius:6px; text-decoration:none; font-weight:bold;">
+            View Job Board
+          </a>
+        </p>
+      </div>
+    </div>
+  `;
+
+  try {
+    await transporter.sendMail({
+      from: process.env.EMAIL_FROM || 'Manchester Certify <no-reply@manchestercertify.co.uk>',
+      to,
+      subject: 'New Job Available — Manchester Certify',
+      html,
+    });
+  } catch (err) {
+    console.error('Job offer email failed:', err.message);
+  }
+}
+
+module.exports = { sendBookingConfirmation, sendAssessorCredentials, sendJobOfferNotification };

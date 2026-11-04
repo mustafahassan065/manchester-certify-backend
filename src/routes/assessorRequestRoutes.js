@@ -1,13 +1,13 @@
 const express = require('express');
 const router = express.Router();
-const upload = require('../config/upload');
+const applicationUpload = require('../config/upload');
 const {
   submitApplication, listRequests, getRequestById, rejectRequest, approveRequest,
 } = require('../controllers/assessorRequestController');
 const { requireAdmin } = require('../middleware/auth');
 
 // Public — anyone can apply
-router.post('/', upload.single('cv'), submitApplication);
+router.post('/', applicationUpload, submitApplication);
 
 // Admin — manage requests
 router.get('/admin/all', requireAdmin, listRequests);

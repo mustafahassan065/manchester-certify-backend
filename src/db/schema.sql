@@ -173,3 +173,70 @@ CREATE TABLE IF NOT EXISTS assessor_requests (
 );
 
 CREATE INDEX IF NOT EXISTS idx_assessor_requests_status ON assessor_requests(status);
+
+
+ALTER TABLE assessors ADD COLUMN IF NOT EXISTS postcode_areas VARCHAR(255);
+ALTER TABLE assessors ADD COLUMN IF NOT EXISTS standard_rate NUMERIC(10,2);
+ALTER TABLE assessors ADD COLUMN IF NOT EXISTS max_distance_miles INT DEFAULT 25;
+
+-- Assessor application form extra fields
+ALTER TABLE assessor_requests ADD COLUMN IF NOT EXISTS accreditation_body VARCHAR(150);
+ALTER TABLE assessor_requests ADD COLUMN IF NOT EXISTS accreditation_number VARCHAR(100);
+ALTER TABLE assessor_requests ADD COLUMN IF NOT EXISTS accreditation_certificate_path VARCHAR(500);
+ALTER TABLE assessor_requests ADD COLUMN IF NOT EXISTS postcode_areas VARCHAR(255);
+ALTER TABLE assessor_requests ADD COLUMN IF NOT EXISTS standard_rate NUMERIC(10,2);
+ALTER TABLE assessor_requests ADD COLUMN IF NOT EXISTS services_applied VARCHAR(255);
+
+-- Job Offers — admin offers one appointment to multiple assessors, first to accept wins
+CREATE TABLE IF NOT EXISTS job_offers (
+  id SERIAL PRIMARY KEY,
+  appointment_id INT NOT NULL REFERENCES appointments(id) ON DELETE CASCADE,
+  assessor_id INT NOT NULL REFERENCES assessors(id) ON DELETE CASCADE,
+  status VARCHAR(30) NOT NULL DEFAULT 'offered', -- 'offered' | 'accepted' | 'declined' | 'expired'
+  offered_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  responded_at TIMESTAMP,
+  UNIQUE (appointment_id, assessor_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_job_offers_appointment ON job_offers(appointment_id);
+CREATE INDEX IF NOT EXISTS idx_job_offers_assessor ON job_offers(assessor_id);
+CREATE INDEX IF NOT EXISTS idx_job_offers_status ON job_offers(status);
+
+-- Assessor Documents — ID, Insurance, DBS etc. with expiry tracking
+CREATE TABLE IF NOT EXISTS assessor_documents (
+  id SERIAL PRIMARY KEY,
+  assessor_id INT NOT NULL REFERENCES assessors(id) ON DELETE CASCADE,
+  document_type VARCHAR(100) NOT NULL, 
+  file_path VARCHAR(500) NOT NULL,
+  expiry_date DATE,
+  status VARCHAR(30) NOT NULL DEFAULT 'valid', -- 'valid' | 'expiring_soon' | 'expired'
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_assessor_documents_assessor ON assessor_documents(assessor_id);
+
+-- Job Reports — the actual certification report workflow
+CREATE TABLE IF NOT EXISTS job_reports (
+  id SERIAL PRIMARY KEY,
+  appointment_id INT NOT NULL REFERENCES appointments(id) ON DELETE CASCADE,
+  assessor_id INT NOT NULL REFERENCES assessors(id) ON DELETE CASCADE,
+  status VARCHAR(30) NOT NULL DEFAULT 'draft', -- 'draft' | 'awaiting_review' | 'approved' | 'returned'
+  notes TEXT,
+  file_path VARCHAR(500),
+  admin_feedback TEXT,
+  submitted_at TIMESTAMP,
+  reviewed_at TIMESTAMP,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  UNIQUE (appointment_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_job_reports_assessor ON job_reports(assessor_id);
+CREATE INDEX IF NOT EXISTS idx_job_reports_status ON job_reports(status);
+
+ALTER TABLE appointments ADD COLUMN IF NOT EXISTS assessor_fee NUMERIC(10,2);
+ALTER TABLE appointments ADD COLUMN IF NOT EXISTS assessor_paid_at TIMESTAMP;
+
+ALTER TABLE assessor_documents ADD COLUMN IF NOT EXISTS category VARCHAR(30) NOT NULL DEFAULT 'document';
+ALTER TABLE assessor_documents ADD COLUMN IF NOT EXISTS reference_number VARCHAR(100);

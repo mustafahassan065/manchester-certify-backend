@@ -2,7 +2,7 @@ const pool = require('../config/db');
 
 const ASSESSOR_ALLOWED_STATUSES = ['in_progress', 'completed'];
 
-// GET /api/assessor/appointments — jobs assigned to the logged-in assessor
+// GET /api/assessor/appointments
 async function getMyJobs(req, res, next) {
   try {
     const assessorId = req.user.id;
@@ -21,7 +21,7 @@ async function getMyJobs(req, res, next) {
     }
 
     const result = await pool.query(
-      `SELECT a.id, a.appointment_date, a.time_slot, a.status, a.property_address, a.additional_notes,
+      `SELECT a.id, a.appointment_date, a.time_slot, a.status, a.property_address, a.additional_notes, a.price,
               s.name AS service_name, s.code AS service_code,
               c.full_name AS customer_name, c.phone AS customer_phone
        FROM appointments a
@@ -38,7 +38,7 @@ async function getMyJobs(req, res, next) {
   }
 }
 
-// GET /api/assessor/appointments/:id — job detail (only if assigned to this assessor)
+// GET /api/assessor/appointments/:id
 async function getMyJobById(req, res, next) {
   try {
     const assessorId = req.user.id;
@@ -64,7 +64,7 @@ async function getMyJobById(req, res, next) {
   }
 }
 
-// PATCH /api/assessor/appointments/:id/status — assessor updates their own job status
+// PATCH /api/assessor/appointments/:id/status
 async function updateMyJobStatus(req, res, next) {
   try {
     const assessorId = req.user.id;
@@ -79,10 +79,8 @@ async function updateMyJobStatus(req, res, next) {
     }
 
     const result = await pool.query(
-      `UPDATE appointments
-       SET status = $1, updated_at = NOW()
-       WHERE id = $2 AND assessor_id = $3
-       RETURNING *`,
+      `UPDATE appointments SET status = $1, updated_at = NOW()
+       WHERE id = $2 AND assessor_id = $3 RETURNING *`,
       [status, id, assessorId]
     );
 
@@ -96,48 +94,73 @@ async function updateMyJobStatus(req, res, next) {
   }
 }
 
-// GET /api/assessor/dashboard — quick summary for the assessor's own landing page
+// GET /api/assessor/dashboard
 async function getMyDashboard(req, res, next) {
   try {
     const assessorId = req.user.id;
 
-    const todayJobs = await pool.query(
+    const today = await pool.query(
       `SELECT COUNT(*) FROM appointments
        WHERE assessor_id = $1 AND appointment_date = CURRENT_DATE AND status != 'cancelled'`,
       [assessorId]
     );
 
-    const upcomingJobs = await pool.query(
+    const week = await pool.query(
       `SELECT COUNT(*) FROM appointments
-       WHERE assessor_id = $1 AND appointment_date > CURRENT_DATE AND status IN ('assigned','in_progress')`,
+       WHERE assessor_id = $1 AND status != 'cancelled'
+         AND appointment_date >= date_trunc('week', CURRENT_DATE)::date
+         AND appointment_date < (date_trunc('week', CURRENT_DATE) + INTERVAL '7 days')::date`,
       [assessorId]
     );
 
-    const completedJobs = await pool.query(
-      `SELECT COUNT(*) FROM appointments WHERE assessor_id = $1 AND status = 'completed'`,
+    const pendingReports = await pool.query(
+      `SELECT COUNT(*) FROM appointments a
+       LEFT JOIN job_reports r ON r.appointment_id = a.id
+       WHERE a.assessor_id = $1
+         AND a.status IN ('in_progress', 'completed')
+         AND (r.id IS NULL OR r.status IN ('draft', 'returned'))`,
       [assessorId]
     );
 
-    const nextJob = await pool.query(
-      `SELECT a.id, a.appointment_date, a.time_slot, a.property_address,
-              s.name AS service_name, c.full_name AS customer_name
+    const earnings = await pool.query(
+      `SELECT COALESCE(SUM(price), 0) AS total FROM appointments
+       WHERE assessor_id = $1 AND status = 'completed'
+         AND date_trunc('month', appointment_date) = date_trunc('month', CURRENT_DATE)`,
+      [assessorId]
+    );
+
+    const todayAppointments = await pool.query(
+      `SELECT a.id, a.time_slot, a.status, a.property_address, a.price,
+              s.name AS service_name, s.code AS service_code
        FROM appointments a
        JOIN services s ON s.id = a.service_id
-       JOIN customers c ON c.id = a.customer_id
-       WHERE a.assessor_id = $1 AND a.appointment_date >= CURRENT_DATE AND a.status IN ('assigned','in_progress')
-       ORDER BY a.appointment_date ASC, a.time_slot ASC
-       LIMIT 1`,
+       WHERE a.assessor_id = $1 AND a.appointment_date = CURRENT_DATE AND a.status != 'cancelled'
+       ORDER BY a.time_slot ASC`,
+      [assessorId]
+    );
+
+    const availableOffers = await pool.query(
+      `SELECT jo.id AS offer_id, a.appointment_date, a.time_slot, a.property_address, a.price,
+              s.name AS service_name, s.code AS service_code
+       FROM job_offers jo
+       JOIN appointments a ON a.id = jo.appointment_id
+       JOIN services s ON s.id = a.service_id
+       WHERE jo.assessor_id = $1 AND jo.status = 'offered' AND a.assessor_id IS NULL
+       ORDER BY a.appointment_date ASC
+       LIMIT 3`,
       [assessorId]
     );
 
     res.json({
       success: true,
       stats: {
-        todayJobs: Number(todayJobs.rows[0].count),
-        upcomingJobs: Number(upcomingJobs.rows[0].count),
-        completedJobs: Number(completedJobs.rows[0].count),
+        todayCount: Number(today.rows[0].count),
+        weekCount: Number(week.rows[0].count),
+        pendingReports: Number(pendingReports.rows[0].count),
+        earningsThisMonth: Number(earnings.rows[0].total),
       },
-      nextJob: nextJob.rows[0] || null,
+      todayAppointments: todayAppointments.rows,
+      availableOffers: availableOffers.rows,
     });
   } catch (err) {
     next(err);

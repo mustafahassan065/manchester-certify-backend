@@ -21,6 +21,9 @@ const reportRoutes = require('./routes/reportRoutes');
 const settingsRoutes = require('./routes/settingsRoutes');
 const adminUserRoutes = require('./routes/adminUserRoutes');
 const assessorRequestRoutes = require('./routes/assessorRequestRoutes');
+const jobOfferRoutes = require('./routes/jobOfferRoutes');
+const adminPayoutRoutes = require('./routes/adminPayoutRoutes');
+const adminJobReportRoutes = require('./routes/adminJobReportRoutes');
 const { notFound, errorHandler } = require('./middleware/errorHandler');
 
 const app = express();
@@ -32,7 +35,6 @@ app.use('/api/payments', paymentRoutes);
 
 app.use(express.json());
 
-// Serve uploaded CV files
 app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
 
 app.get('/api/health', (req, res) => {
@@ -57,6 +59,9 @@ app.use('/api/admin/calendar', calendarRoutes);
 app.use('/api/admin/reports', reportRoutes);
 app.use('/api/admin/settings', settingsRoutes);
 app.use('/api/admin/users', adminUserRoutes);
+app.use('/api/admin/job-offers', jobOfferRoutes);
+app.use('/api/admin/payouts', adminPayoutRoutes);
+app.use('/api/admin/job-reports', adminJobReportRoutes);
 
 // Assessor portal
 app.use('/api/assessor', assessorPortalRoutes);

@@ -49,18 +49,33 @@ async function listAssessors(req, res, next) {
   }
 }
 
-// GET /api/admin/assessors/:id — profile + assigned jobs
+// GET /api/admin/assessors/:id — profile + documents + assigned jobs
 async function getAssessorById(req, res, next) {
   try {
     const { id } = req.params;
 
     const assessorResult = await pool.query(
-      'SELECT id, name, email, phone, specialization, is_active, created_at FROM assessors WHERE id = $1',
+      `SELECT id, name, email, phone, specialization, postcode_areas, standard_rate,
+              max_distance_miles, is_active, created_at
+       FROM assessors WHERE id = $1`,
       [id]
     );
     if (!assessorResult.rows[0]) {
       return res.status(404).json({ success: false, message: 'Assessor not found.' });
     }
+
+    const documentsResult = await pool.query(
+      `SELECT id, category, document_type, reference_number, file_path,
+              to_char(expiry_date, 'YYYY-MM-DD') AS expiry_date,
+              CASE
+                WHEN expiry_date IS NULL THEN 'valid'
+                WHEN expiry_date < CURRENT_DATE THEN 'expired'
+                WHEN expiry_date <= CURRENT_DATE + 60 THEN 'expiring_soon'
+                ELSE 'valid'
+              END AS status
+       FROM assessor_documents WHERE assessor_id = $1 ORDER BY category, created_at DESC`,
+      [id]
+    );
 
     const jobsResult = await pool.query(
       `SELECT a.id, a.appointment_date, a.time_slot, a.status, a.property_address,
@@ -73,7 +88,12 @@ async function getAssessorById(req, res, next) {
       [id]
     );
 
-    res.json({ success: true, assessor: assessorResult.rows[0], jobs: jobsResult.rows });
+    res.json({
+      success: true,
+      assessor: assessorResult.rows[0],
+      documents: documentsResult.rows,
+      jobs: jobsResult.rows,
+    });
   } catch (err) {
     next(err);
   }
