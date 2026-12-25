@@ -240,3 +240,10 @@ ALTER TABLE appointments ADD COLUMN IF NOT EXISTS assessor_paid_at TIMESTAMP;
 
 ALTER TABLE assessor_documents ADD COLUMN IF NOT EXISTS category VARCHAR(30) NOT NULL DEFAULT 'document';
 ALTER TABLE assessor_documents ADD COLUMN IF NOT EXISTS reference_number VARCHAR(100);
+-- ============================================
+-- EMAIL / INVOICE EDITOR / REPORT UPDATE
+-- (safe to run more than once)
+-- ============================================
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS details JSONB;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS sent_at TIMESTAMP;
+ALTER TABLE job_reports ADD COLUMN IF NOT EXISTS report_link VARCHAR(500);

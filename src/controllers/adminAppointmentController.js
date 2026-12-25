@@ -38,15 +38,17 @@ async function listAppointments(req, res, next) {
     );
 
     const dataResult = await pool.query(
-      `SELECT a.id, a.appointment_date, a.time_slot, a.status, a.price, a.payment_method,
+      `SELECT a.id, to_char(a.appointment_date, 'YYYY-MM-DD') AS appointment_date, a.time_slot, a.status, a.price, a.payment_method,
               a.property_address, a.additional_notes, a.created_at,
               c.id AS customer_id, c.full_name AS customer_name, c.email AS customer_email, c.phone AS customer_phone,
               s.id AS service_id, s.name AS service_name, s.code AS service_code,
-              ass.id AS assessor_id, ass.name AS assessor_name
+              ass.id AS assessor_id, ass.name AS assessor_name,
+              r.id AS report_id, r.status AS report_status, (r.file_path IS NOT NULL) AS has_report_file
        FROM appointments a
        JOIN customers c ON c.id = a.customer_id
        JOIN services s ON s.id = a.service_id
        LEFT JOIN assessors ass ON ass.id = a.assessor_id
+       LEFT JOIN job_reports r ON r.appointment_id = a.id
        ${whereClause}
        ORDER BY a.appointment_date DESC, a.time_slot ASC
        LIMIT $${idx} OFFSET $${idx + 1}`,

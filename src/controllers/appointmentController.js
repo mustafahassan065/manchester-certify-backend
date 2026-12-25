@@ -1,6 +1,7 @@
 const pool = require('../config/db');
 const { getAvailableSlotsForDate } = require('../utils/slots');
-const { sendBookingConfirmation } = require('../utils/email');
+const { sendBookingConfirmation, sendAdminBookingAlert } = require('../utils/email');
+const { ensureInvoice } = require('../utils/invoiceService');
 
 const isStripeConfigured = !!process.env.STRIPE_SECRET_KEY;
 const stripe = isStripeConfigured ? require('stripe')(process.env.STRIPE_SECRET_KEY) : null;
@@ -142,17 +143,43 @@ async function createAppointment(req, res, next) {
       return res.json({ success: true, appointmentId, requiresPayment: true, checkoutUrl: session.url });
     }
 
-    await sendBookingConfirmation({
-      to: email,
-      customerName: fullName,
-      serviceName,
-      date: appointmentDate,
-      timeSlot,
-      price,
-      address: propertyAddress,
-    });
+    // Auto-prepare the invoice draft so the admin can open / edit / send it straight away.
+    try {
+      await ensureInvoice(appointmentId);
+    } catch (invoiceErr) {
+      console.error('Auto invoice draft failed (booking still succeeded):', invoiceErr.message);
+    }
 
+    // Respond first, then send both emails in the background — the customer never waits on SMTP.
     res.json({ success: true, appointmentId, requiresPayment: false, status: initialStatus });
+
+    Promise.allSettled([
+      sendBookingConfirmation({
+        to: email,
+        customerName: fullName,
+        serviceName,
+        date: appointmentDate,
+        timeSlot,
+        price,
+        address: propertyAddress,
+      }),
+      sendAdminBookingAlert({
+        appointmentId,
+        customerName: fullName,
+        customerEmail: email,
+        customerPhone: phone,
+        serviceName,
+        date: appointmentDate,
+        timeSlot,
+        price,
+        address: propertyAddress,
+        postcode: propertyPostcode,
+        paymentMethod,
+        notes: additionalNotes,
+        status: initialStatus,
+      }),
+    ]);
+    return;
   } catch (err) {
     await client.query('ROLLBACK');
     next(err);

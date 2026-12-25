@@ -6,7 +6,9 @@ const {
 const { listMyOffers, acceptOffer, declineOffer } = require('../controllers/jobOfferController');
 const { getOfferDetail } = require('../controllers/jobBoardController');
 const { getCalendar, getEarnings } = require('../controllers/assessorWorkController');
-const { listMyReports, getMyReport, saveMyReport } = require('../controllers/assessorReportController');
+const {
+  listMyReports, getMyReport, saveMyReport, submitMyJob, viewMyReportFile,
+} = require('../controllers/assessorReportController');
 const {
   getProfile, updateProfile, changePassword, addDocument, deleteDocument,
 } = require('../controllers/assessorProfileController');
@@ -30,6 +32,8 @@ router.post('/job-offers/:offerId/decline', requireAssessor, declineOffer);
 router.get('/reports', requireAssessor, listMyReports);
 router.get('/reports/:appointmentId', requireAssessor, getMyReport);
 router.put('/reports/:appointmentId', requireAssessor, reportUpload, saveMyReport);
+router.post('/reports/:appointmentId/submit', requireAssessor, submitMyJob);
+router.get('/reports/:appointmentId/file', requireAssessor, viewMyReportFile);
 
 router.get('/profile', requireAssessor, getProfile);
 router.put('/profile', requireAssessor, updateProfile);

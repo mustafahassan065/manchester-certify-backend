@@ -1,6 +1,7 @@
 const pool = require('../config/db');
 
-const ASSESSOR_ALLOWED_STATUSES = ['in_progress', 'completed'];
+// Jobs are completed only through "Submit Job" (which requires a PDF report) — see assessorReportController.
+const ASSESSOR_ALLOWED_STATUSES = ['in_progress'];
 
 // GET /api/assessor/appointments
 async function getMyJobs(req, res, next) {
@@ -46,10 +47,12 @@ async function getMyJobById(req, res, next) {
 
     const result = await pool.query(
       `SELECT a.*, s.name AS service_name, c.full_name AS customer_name,
-              c.phone AS customer_phone, c.email AS customer_email
+              c.phone AS customer_phone, c.email AS customer_email,
+              r.status AS report_status, (r.file_path IS NOT NULL) AS has_report_file
        FROM appointments a
        JOIN services s ON s.id = a.service_id
        JOIN customers c ON c.id = a.customer_id
+       LEFT JOIN job_reports r ON r.appointment_id = a.id
        WHERE a.id = $1 AND a.assessor_id = $2`,
       [id, assessorId]
     );
@@ -74,18 +77,20 @@ async function updateMyJobStatus(req, res, next) {
     if (!ASSESSOR_ALLOWED_STATUSES.includes(status)) {
       return res.status(400).json({
         success: false,
-        message: `Assessors can only set status to: ${ASSESSOR_ALLOWED_STATUSES.join(', ')}`,
+        message: status === 'completed'
+          ? 'Use "Submit Job" and attach your PDF report to complete a job.'
+          : `Assessors can only set status to: ${ASSESSOR_ALLOWED_STATUSES.join(', ')}`,
       });
     }
 
     const result = await pool.query(
       `UPDATE appointments SET status = $1, updated_at = NOW()
-       WHERE id = $2 AND assessor_id = $3 RETURNING *`,
+       WHERE id = $2 AND assessor_id = $3 AND status IN ('assigned', 'in_progress') RETURNING *`,
       [status, id, assessorId]
     );
 
     if (!result.rows[0]) {
-      return res.status(404).json({ success: false, message: 'Job not found or not assigned to you.' });
+      return res.status(404).json({ success: false, message: 'Job not found, not assigned to you, or already submitted.' });
     }
 
     res.json({ success: true, appointment: result.rows[0] });

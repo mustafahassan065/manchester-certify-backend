@@ -22,11 +22,13 @@ async function listPayouts(req, res, next) {
               ass.id AS assessor_id, ass.name AS assessor_name,
               c.full_name AS customer_name,
               COALESCE(a.assessor_fee, a.price) AS fee,
-              a.assessor_paid_at
+              a.assessor_paid_at,
+              r.status AS report_status
        FROM appointments a
        JOIN services s ON s.id = a.service_id
        JOIN assessors ass ON ass.id = a.assessor_id
        JOIN customers c ON c.id = a.customer_id
+       LEFT JOIN job_reports r ON r.appointment_id = a.id
        WHERE ${where}
        ORDER BY a.appointment_date DESC, a.id DESC`,
       params
@@ -54,14 +56,16 @@ async function listPayouts(req, res, next) {
 async function markPaid(req, res, next) {
   try {
     const { id } = req.params;
+    // An assessor is only paid once the office has approved their report.
     const result = await pool.query(
-      `UPDATE appointments SET assessor_paid_at = NOW(), updated_at = NOW()
-       WHERE id = $1 AND status = 'completed' AND assessor_id IS NOT NULL
-       RETURNING id`,
+      `UPDATE appointments a SET assessor_paid_at = NOW(), updated_at = NOW()
+       WHERE a.id = $1 AND a.status = 'completed' AND a.assessor_id IS NOT NULL
+         AND EXISTS (SELECT 1 FROM job_reports r WHERE r.appointment_id = a.id AND r.status = 'approved')
+       RETURNING a.id`,
       [id]
     );
     if (!result.rows[0]) {
-      return res.status(404).json({ success: false, message: 'Completed job not found.' });
+      return res.status(409).json({ success: false, message: 'This job cannot be marked as paid yet — its report must be approved first.' });
     }
     res.json({ success: true });
   } catch (err) {

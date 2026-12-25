@@ -1,6 +1,11 @@
 const pool = require('../config/db');
-const PDFDocument = require('pdfkit');
-const { generateInvoiceNumber } = require('../utils/invoiceNumber');
+const {
+  calcTotals, toDateOnly, ensureInvoice, toInvoiceView, getInvoiceViewById,
+} = require('../utils/invoiceService');
+const { buildInvoicePdf } = require('../utils/invoicePdf');
+const { sendInvoiceEmail } = require('../utils/email');
+
+const VALID_STATUSES = ['pending', 'paid', 'overdue', 'cancelled'];
 
 // GET /api/admin/invoices — list with filters + stats
 async function listInvoices(req, res, next) {
@@ -29,7 +34,7 @@ async function listInvoices(req, res, next) {
     );
 
     const dataResult = await pool.query(
-      `SELECT i.id, i.invoice_number, i.total, i.status, i.issue_date, i.due_date,
+      `SELECT i.id, i.invoice_number, i.total, i.status, i.issue_date, i.due_date, i.sent_at, i.appointment_id,
               c.full_name AS customer_name, c.email AS customer_email,
               s.name AS service_name, s.code AS service_code
        FROM invoices i
@@ -70,75 +75,117 @@ async function listInvoices(req, res, next) {
   }
 }
 
-// GET /api/admin/invoices/:id — full detail for the invoice preview panel
-async function getInvoiceById(req, res, next) {
+// GET /api/admin/invoices/by-appointment/:appointmentId — opens (and auto-creates) the draft invoice
+async function getInvoiceByAppointment(req, res, next) {
   try {
-    const { id } = req.params;
-
-    const result = await pool.query(
-      `SELECT i.*, c.full_name AS customer_name, c.email AS customer_email,
-              c.phone AS customer_phone, c.property_address, c.property_postcode,
-              a.appointment_date, a.time_slot, a.property_address AS appointment_address,
-              s.name AS service_name,
-              p.method AS payment_method, p.status AS payment_status
-       FROM invoices i
-       JOIN customers c ON c.id = i.customer_id
-       JOIN appointments a ON a.id = i.appointment_id
-       JOIN services s ON s.id = a.service_id
-       LEFT JOIN payments p ON p.invoice_id = i.id
-       WHERE i.id = $1`,
-      [id]
-    );
-
-    if (!result.rows[0]) {
-      return res.status(404).json({ success: false, message: 'Invoice not found.' });
+    const row = await ensureInvoice(req.params.appointmentId);
+    if (!row) {
+      return res.status(404).json({ success: false, message: 'Appointment not found.' });
     }
-
-    res.json({ success: true, invoice: result.rows[0] });
+    res.json({ success: true, invoice: toInvoiceView(row) });
   } catch (err) {
     next(err);
   }
 }
 
-// POST /api/admin/invoices — generate an invoice from a completed/confirmed appointment
+// GET /api/admin/invoices/:id — full invoice for the editor
+async function getInvoiceById(req, res, next) {
+  try {
+    const invoice = await getInvoiceViewById(req.params.id);
+    if (!invoice) {
+      return res.status(404).json({ success: false, message: 'Invoice not found.' });
+    }
+    res.json({ success: true, invoice });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// POST /api/admin/invoices — generate (or open) the invoice for an appointment
 async function createInvoice(req, res, next) {
   try {
-    const { appointmentId, dueInDays = 7, notes } = req.body;
-
+    const { appointmentId } = req.body;
     if (!appointmentId) {
       return res.status(400).json({ success: false, message: 'appointmentId is required.' });
     }
-
-    const existing = await pool.query('SELECT id FROM invoices WHERE appointment_id = $1', [appointmentId]);
-    if (existing.rows[0]) {
-      return res.status(409).json({ success: false, message: 'An invoice already exists for this appointment.' });
-    }
-
-    const appointmentResult = await pool.query(
-      `SELECT a.customer_id, a.price FROM appointments a WHERE a.id = $1`,
-      [appointmentId]
-    );
-    if (!appointmentResult.rows[0]) {
+    const row = await ensureInvoice(appointmentId);
+    if (!row) {
       return res.status(404).json({ success: false, message: 'Appointment not found.' });
     }
-    const { customer_id: customerId, price } = appointmentResult.rows[0];
+    res.status(201).json({ success: true, invoice: toInvoiceView(row) });
+  } catch (err) {
+    next(err);
+  }
+}
 
-    const invoiceNumber = await generateInvoiceNumber();
-    const subtotal = Number(price);
-    const vatAmount = 0;
-    const total = subtotal + vatAmount;
+function str(value, max = 2000) {
+  return String(value ?? '').slice(0, max);
+}
 
-    const dueDate = new Date();
-    dueDate.setDate(dueDate.getDate() + Number(dueInDays));
+// PUT /api/admin/invoices/:id — save the edited invoice
+async function updateInvoice(req, res, next) {
+  try {
+    const { id } = req.params;
+    const body = req.body || {};
+
+    const existing = await pool.query('SELECT * FROM invoices WHERE id = $1', [id]);
+    if (!existing.rows[0]) {
+      return res.status(404).json({ success: false, message: 'Invoice not found.' });
+    }
+    const row = existing.rows[0];
+
+    const invoiceNumber = str(body.invoiceNumber || row.invoice_number, 30).trim();
+    if (!invoiceNumber) {
+      return res.status(400).json({ success: false, message: 'Invoice number cannot be empty.' });
+    }
+    if (invoiceNumber !== row.invoice_number) {
+      const clash = await pool.query('SELECT id FROM invoices WHERE invoice_number = $1 AND id != $2', [invoiceNumber, id]);
+      if (clash.rows[0]) {
+        return res.status(409).json({ success: false, message: `Invoice number ${invoiceNumber} is already used by another invoice.` });
+      }
+    }
+
+    const items = Array.isArray(body.items) ? body.items : [];
+    if (items.length === 0 || items.every((it) => !String(it.description || '').trim())) {
+      return res.status(400).json({ success: false, message: 'Add at least one line item with a description.' });
+    }
+    const totals = calcTotals(items.filter((it) => String(it.description || '').trim()), body.vatRate);
+
+    const issueDate = toDateOnly(body.issueDate) || toDateOnly(row.issue_date);
+    const dueDate = toDateOnly(body.dueDate) || toDateOnly(row.due_date);
+    const status = VALID_STATUSES.includes(body.status) ? body.status : row.status;
+
+    const b = body.business || {};
+    const bt = body.billTo || {};
+    const ap = body.appointment || {};
+
+    const details = {
+      business: {
+        name: str(b.name, 150), address: str(b.address, 400), phone: str(b.phone, 40),
+        email: str(b.email, 150), website: str(b.website, 150),
+      },
+      billTo: {
+        name: str(bt.name, 150), address: str(bt.address, 400), email: str(bt.email, 150), phone: str(bt.phone, 40),
+      },
+      appointment: {
+        serviceType: str(ap.serviceType, 150), date: toDateOnly(ap.date) || '', time: str(ap.time, 30),
+        propertyAddress: str(ap.propertyAddress, 400),
+      },
+      items: totals.items,
+      vatRate: totals.vatRate,
+      paymentMethod: str(body.paymentMethod, 60),
+    };
 
     const result = await pool.query(
-      `INSERT INTO invoices (invoice_number, appointment_id, customer_id, subtotal, vat_amount, total, due_date, notes)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-       RETURNING *`,
-      [invoiceNumber, appointmentId, customerId, subtotal, vatAmount, total, dueDate.toISOString().split('T')[0], notes || null]
+      `UPDATE invoices
+       SET invoice_number = $1, issue_date = $2, due_date = $3, status = $4, notes = $5,
+           subtotal = $6, vat_amount = $7, total = $8, details = $9, updated_at = NOW()
+       WHERE id = $10 RETURNING *`,
+      [invoiceNumber, issueDate, dueDate, status, str(body.notes, 3000) || null,
+        totals.subtotal, totals.vatAmount, totals.total, JSON.stringify(details), id]
     );
 
-    res.status(201).json({ success: true, invoice: result.rows[0] });
+    res.json({ success: true, invoice: toInvoiceView(result.rows[0]) });
   } catch (err) {
     next(err);
   }
@@ -149,9 +196,8 @@ async function updateInvoiceStatus(req, res, next) {
   try {
     const { id } = req.params;
     const { status } = req.body;
-    const valid = ['pending', 'paid', 'overdue', 'cancelled'];
 
-    if (!valid.includes(status)) {
+    if (!VALID_STATUSES.includes(status)) {
       return res.status(400).json({ success: false, message: 'Invalid status.' });
     }
 
@@ -164,7 +210,7 @@ async function updateInvoiceStatus(req, res, next) {
       return res.status(404).json({ success: false, message: 'Invoice not found.' });
     }
 
-    res.json({ success: true, invoice: result.rows[0] });
+    res.json({ success: true, invoice: toInvoiceView(result.rows[0]) });
   } catch (err) {
     next(err);
   }
@@ -184,94 +230,59 @@ async function deleteInvoice(req, res, next) {
   }
 }
 
-// GET /api/admin/invoices/:id/pdf — streams a PDF download
+// GET /api/admin/invoices/:id/pdf?token=...&inline=1 — PDF download (or inline preview)
 async function downloadInvoicePDF(req, res, next) {
   try {
-    const { id } = req.params;
-
-    const result = await pool.query(
-      `SELECT i.*, c.full_name AS customer_name, c.email AS customer_email, c.phone AS customer_phone,
-              a.appointment_date, a.time_slot, a.property_address,
-              s.name AS service_name
-       FROM invoices i
-       JOIN customers c ON c.id = i.customer_id
-       JOIN appointments a ON a.id = i.appointment_id
-       JOIN services s ON s.id = a.service_id
-       WHERE i.id = $1`,
-      [id]
-    );
-
-    if (!result.rows[0]) {
+    const invoice = await getInvoiceViewById(req.params.id);
+    if (!invoice) {
       return res.status(404).json({ success: false, message: 'Invoice not found.' });
     }
-    const inv = result.rows[0];
-
+    const pdf = await buildInvoicePdf(invoice);
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename=${inv.invoice_number}.pdf`);
+    res.setHeader('Content-Disposition', `${req.query.inline ? 'inline' : 'attachment'}; filename="${invoice.invoiceNumber}.pdf"`);
+    res.setHeader('Content-Length', pdf.length);
+    res.end(pdf);
+  } catch (err) {
+    next(err);
+  }
+}
 
-    const doc = new PDFDocument({ margin: 50 });
-    doc.pipe(res);
+// POST /api/admin/invoices/:id/send — emails the saved invoice (PDF attached) to the customer
+async function sendInvoice(req, res, next) {
+  try {
+    const invoice = await getInvoiceViewById(req.params.id);
+    if (!invoice) {
+      return res.status(404).json({ success: false, message: 'Invoice not found.' });
+    }
 
-    // Header
-    doc.rect(0, 0, doc.page.width, 90).fill('#032046');
-    doc.fillColor('#D69C4D').fontSize(20).font('Helvetica-Bold').text('MANCHESTER CERTIFY', 50, 35);
-    doc.fillColor('#FFFFFF').fontSize(10).text('Professional Property Compliance Services', 50, 60);
+    const to = String(req.body?.to || invoice.billTo.email || '').trim();
+    if (!to) {
+      return res.status(400).json({ success: false, message: 'Customer email is missing on this invoice.' });
+    }
 
-    doc.fillColor('#032046').fontSize(22).font('Helvetica-Bold').text('INVOICE', 400, 35, { align: 'right' });
-    doc.fontSize(10).font('Helvetica').text(`#${inv.invoice_number}`, 400, 62, { align: 'right' });
+    const pdfBuffer = await buildInvoicePdf(invoice);
+    const result = await sendInvoiceEmail({
+      to,
+      customerName: invoice.billTo.name,
+      invoiceNumber: invoice.invoiceNumber,
+      total: invoice.total,
+      dueDate: invoice.dueDate,
+      pdfBuffer,
+      businessName: invoice.business.name,
+    });
 
-    doc.moveDown(4);
+    if (!result.sent) {
+      return res.status(502).json({ success: false, message: `Invoice email was not sent: ${result.reason}` });
+    }
 
-    // Billing info
-    const startY = 130;
-    doc.fillColor('#032046').fontSize(11).font('Helvetica-Bold').text('Bill To:', 50, startY);
-    doc.font('Helvetica').fontSize(10)
-      .text(inv.customer_name, 50, startY + 16)
-      .text(inv.customer_email, 50, startY + 32)
-      .text(inv.customer_phone, 50, startY + 48)
-      .text(inv.property_address, 50, startY + 64);
-
-    doc.font('Helvetica-Bold').fontSize(11).text('Invoice Details:', 320, startY);
-    doc.font('Helvetica').fontSize(10)
-      .text(`Issue Date: ${new Date(inv.issue_date).toLocaleDateString('en-GB')}`, 320, startY + 16)
-      .text(`Due Date: ${new Date(inv.due_date).toLocaleDateString('en-GB')}`, 320, startY + 32)
-      .text(`Status: ${inv.status.toUpperCase()}`, 320, startY + 48)
-      .text(`Appointment: ${new Date(inv.appointment_date).toLocaleDateString('en-GB')} · ${inv.time_slot}`, 320, startY + 64);
-
-    // Table
-    const tableTop = startY + 110;
-    doc.rect(50, tableTop, 500, 25).fill('#032046');
-    doc.fillColor('#FFFFFF').fontSize(10).font('Helvetica-Bold')
-      .text('Description', 60, tableTop + 7)
-      .text('Amount', 480, tableTop + 7, { width: 60, align: 'right' });
-
-    doc.fillColor('#032046').font('Helvetica').fontSize(10)
-      .text(inv.service_name, 60, tableTop + 35)
-      .text(`£${Number(inv.subtotal).toFixed(2)}`, 480, tableTop + 35, { width: 60, align: 'right' });
-
-    doc.moveTo(50, tableTop + 55).lineTo(550, tableTop + 55).strokeColor('#E0E0E0').stroke();
-
-    doc.font('Helvetica').fontSize(10)
-      .text('Subtotal', 400, tableTop + 65, { width: 80, align: 'right' })
-      .text(`£${Number(inv.subtotal).toFixed(2)}`, 480, tableTop + 65, { width: 60, align: 'right' })
-      .text('VAT (0%)', 400, tableTop + 82, { width: 80, align: 'right' })
-      .text(`£${Number(inv.vat_amount).toFixed(2)}`, 480, tableTop + 82, { width: 60, align: 'right' });
-
-    doc.rect(400, tableTop + 100, 150, 30).fill('#032046');
-    doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(12)
-      .text('Total', 410, tableTop + 109)
-      .text(`£${Number(inv.total).toFixed(2)}`, 480, tableTop + 109, { width: 60, align: 'right' });
-
-    doc.fillColor('#666666').font('Helvetica').fontSize(9)
-      .text('Thank you for choosing Manchester Certify.', 50, tableTop + 170)
-      .text('This is a computer-generated invoice and does not require a signature.', 50, tableTop + 185);
-
-    doc.end();
+    await pool.query('UPDATE invoices SET sent_at = NOW(), updated_at = NOW() WHERE id = $1', [req.params.id]);
+    res.json({ success: true, message: `Invoice emailed to ${to}.`, sentTo: to });
   } catch (err) {
     next(err);
   }
 }
 
 module.exports = {
-  listInvoices, getInvoiceById, createInvoice, updateInvoiceStatus, deleteInvoice, downloadInvoicePDF,
+  listInvoices, getInvoiceByAppointment, getInvoiceById, createInvoice, updateInvoice,
+  updateInvoiceStatus, deleteInvoice, downloadInvoicePDF, sendInvoice,
 };

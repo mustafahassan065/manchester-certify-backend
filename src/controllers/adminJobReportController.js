@@ -1,3 +1,5 @@
+const path = require('path');
+const fs = require('fs');
 const pool = require('../config/db');
 
 // GET /api/admin/job-reports?status=awaiting_review
@@ -113,4 +115,24 @@ async function returnJobReport(req, res, next) {
   }
 }
 
-module.exports = { listJobReports, getJobReport, approveJobReport, returnJobReport };
+// GET /api/admin/job-reports/:id/file?token=... — streams the report PDF inline so it can be viewed without downloading
+async function viewJobReportFile(req, res, next) {
+  try {
+    const result = await pool.query('SELECT file_path, appointment_id FROM job_reports WHERE id = $1', [req.params.id]);
+    const row = result.rows[0];
+    if (!row || !row.file_path) {
+      return res.status(404).json({ success: false, message: 'No report file found.' });
+    }
+    const full = path.join(__dirname, '../..', row.file_path);
+    if (!fs.existsSync(full)) {
+      return res.status(404).json({ success: false, message: 'Report file is missing on the server.' });
+    }
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `${req.query.download ? 'attachment' : 'inline'}; filename="job-${row.appointment_id}-report.pdf"`);
+    fs.createReadStream(full).pipe(res);
+  } catch (err) {
+    next(err);
+  }
+}
+
+module.exports = { listJobReports, getJobReport, approveJobReport, returnJobReport, viewJobReportFile };
